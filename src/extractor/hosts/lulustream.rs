@@ -43,11 +43,18 @@ impl Extractor for LuluStreamExtractor {
         let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
                   (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
             .to_string();
+        // El token del CDN va firmado con el User-Agent *y* el Accept-Language de la página:
+        // si el manifiesto se pide con otro idioma (o sin él) responde 403.
+        let lang = "en-US,en;q=0.9";
 
         let mut hm = HeaderMap::new();
         if let Ok(v) = HeaderValue::from_str(&ua) {
             hm.insert(HeaderName::from_static("user-agent"), v);
         }
+        hm.insert(
+            HeaderName::from_static("accept-language"),
+            HeaderValue::from_static(lang),
+        );
 
         let resp = self
             .chrome_client
@@ -83,8 +90,8 @@ impl Extractor for LuluStreamExtractor {
 
         let mut headers = self.base.base_headers.clone();
         headers.insert("referer".to_string(), url.to_string());
-        // El token del CDN va atado al User-Agent con el que se pidió la página.
         headers.insert("user-agent".to_string(), ua.clone());
+        headers.insert("accept-language".to_string(), lang.to_string());
 
         Ok(ExtractorResult {
             destination_url: final_url,

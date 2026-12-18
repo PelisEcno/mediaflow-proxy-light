@@ -39,16 +39,10 @@ impl Extractor for LuluStreamExtractor {
         url: &str,
         _extra: &ExtraParams,
     ) -> Result<ExtractorResult, ExtractorError> {
-        let ua = self
-            .base
-            .base_headers
-            .get("user-agent")
-            .cloned()
-            .unwrap_or_else(|| {
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
-                 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
-                    .to_string()
-            });
+        // El CDN de Lulu (tnmr.org) responde 403 a UAs viejos como el Chrome/120 de base.
+        let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                  (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+            .to_string();
 
         let mut hm = HeaderMap::new();
         if let Ok(v) = HeaderValue::from_str(&ua) {
@@ -76,14 +70,21 @@ impl Extractor for LuluStreamExtractor {
             .await
             .map_err(|e| ExtractorError::Network(e.to_string()))?;
 
-        let final_url = sources_re()
-            .captures(&html)
-            .and_then(|c| c.name("url"))
-            .map(|m| m.as_str().to_string())
+        // Ahora `sources` va dentro de un `eval(function(p,a,c,k,e,d)...)`.
+        let find = |text: &str| {
+            sources_re()
+                .captures(text)
+                .and_then(|c| c.name("url"))
+                .map(|m| m.as_str().to_string())
+        };
+        let final_url = find(&html)
+            .or_else(|| crate::extractor::packed::unpack_packed_js(&html).and_then(|js| find(&js)))
             .ok_or_else(|| ExtractorError::extract("LuluStream: source URL not found"))?;
 
         let mut headers = self.base.base_headers.clone();
         headers.insert("referer".to_string(), url.to_string());
+        // El token del CDN va atado al User-Agent con el que se pidió la página.
+        headers.insert("user-agent".to_string(), ua.clone());
 
         Ok(ExtractorResult {
             destination_url: final_url,

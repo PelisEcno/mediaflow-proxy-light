@@ -15,9 +15,18 @@ fn redirect_re() -> &'static Regex {
 fn code_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r#"json">\["([^"]+)"\]</script>\s*<script\s*src="([^"]+)"#).unwrap()
+        Regex::new(r#"json">\["([^"]+)"\]</script>"#).unwrap()
     })
 }
+/// Script que trae las LUTs (antes iba justo después del JSON; ahora es `/js/loader.<hash>.js`).
+fn loader_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"<script[^>]+src="([^"]*loader[^"]*\.js)""#).unwrap())
+}
+
+/// LUTs que usa VOE desde 2025, por si el script cambia de nombre.
+const DEFAULT_LUTS: &str = "['@$','^^','~@','%?','*~','!!','#&']";
+
 fn luts_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(\[(?:'\W{2}'[,\]]){1,9})").unwrap())
@@ -67,21 +76,25 @@ impl VoeExtractor {
             .captures(&html)
             .ok_or_else(|| ExtractorError::extract("VOE: obfuscated payload not found"))?;
         let code = cap[1].to_string();
-        let script_url = if cap[2].starts_with("http") {
-            cap[2].to_string()
-        } else {
-            let origin = final_url.split('/').take(3).collect::<Vec<_>>().join("/");
-            format!("{origin}{}", &cap[2])
-        };
 
-        let (script, _) = self.0.get_text(&script_url, None).await?;
-
-        let luts = luts_re()
-            .find(&script)
-            .ok_or_else(|| ExtractorError::extract("VOE: LUTs not found in script"))?
-            .as_str();
+        let mut luts = DEFAULT_LUTS.to_string();
+        if let Some(src) = loader_re().captures(&html).map(|c| c[1].to_string()) {
+            let script_url = if src.starts_with("http") {
+                src
+            } else {
+                let origin = final_url.split('/').take(3).collect::<Vec<_>>().join("/");
+                format!("{origin}{}{src}", if src.starts_with('/') { "" } else { "/" })
+            };
+            if let Ok((script, _)) = self.0.get_text(&script_url, None).await {
+                if let Some(m) = luts_re().find(&script) {
+                    luts = m.as_str().to_string();
+                }
+            }
+        }
+        let luts = luts.as_str();
 
         let data = voe_decode(&code, luts)
+            .or_else(|_| voe_decode(&code, DEFAULT_LUTS))
             .map_err(|e| ExtractorError::extract(format!("VOE: decode failed: {e}")))?;
 
         let source = data["source"]

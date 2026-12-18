@@ -6,7 +6,7 @@ use crate::extractor::{
     base::{Extractor, ExtractorError},
     hosts::{
         city::CityExtractor, doodstream::DoodStreamExtractor, f16px::F16PxExtractor,
-        fastream::FastreamExtractor, filelions::FileLionsExtractor, filemoon::FileMoonExtractor,
+        fastream::FastreamExtractor, filelions::FileLionsExtractor,
         gupload::GuploadExtractor, livetv::LiveTVExtractor, lulustream::LuluStreamExtractor,
         maxstream::MaxstreamExtractor, mixdrop::MixdropExtractor, okru::OkruExtractor,
         sportsonline::SportsonlineExtractor, streamhg::StreamHGExtractor,
@@ -65,7 +65,8 @@ pub fn get_extractor(
     let registry = extractors!(
         "city"         => CityExtractor,
         "filelions"    => FileLionsExtractor,
-        "filemoon"     => FileMoonExtractor,
+        // Filemoon migró a la plataforma de Byse (challenge → captcha → playback).
+        "filemoon"     => ByseExtractor,
         "f16px"        => F16PxExtractor,
         "gupload"      => GuploadExtractor,
         "uqload"       => UqloadExtractor,

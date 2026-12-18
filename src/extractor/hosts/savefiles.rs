@@ -26,10 +26,17 @@ impl Extractor for SavefilesExtractor {
         _extra: &ExtraParams,
     ) -> Result<ExtractorResult, ExtractorError> {
         // 1. Extraer el file_code (ej: https://savefiles.com/e/2nmpcf06mkxc -> 2nmpcf06mkxc)
-        let code = url
+        // También `embed-<code>.html` (AnimedLatino/JKAnime) y con `?query`.
+        let last = url
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(url)
+            .trim_end_matches('/')
             .rsplit('/')
             .next()
             .ok_or_else(|| ExtractorError::extract("no code in URL"))?;
+        let code = last.trim_end_matches(".html");
+        let code = code.strip_prefix("embed-").unwrap_or(code);
 
         if code.is_empty() {
             return Err(ExtractorError::extract("empty code"));

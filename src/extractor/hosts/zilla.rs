@@ -8,7 +8,7 @@ use crate::extractor::base::{
 
 fn hash_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"/play/([a-f0-9]{32})").unwrap())
+    RE.get_or_init(|| Regex::new(r"/(?:play|m3u8)/([a-f0-9]{32})").unwrap())
 }
 
 pub struct ZillaExtractor {

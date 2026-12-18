@@ -26,11 +26,14 @@ impl Extractor for MP4UploadExtractor {
         let (html, _) = self.0.get_text(url, Some(req_headers.clone())).await?;
 
         // 2. Buscar la URL del .mp4
-        let mp4_regex = regex::Regex::new(r#"src:\s*"(https?://[^"]+\.mp4[^"]*)""#)
+        let mp4_regex = regex::Regex::new(r#"src\s*[:=]\s*["'](https?://[^"']+?\.mp4(?:\?[^"']*)?)["']"#)
             .map_err(|e| ExtractorError::extract(format!("regex error: {e}")))?;
 
-        let destination_url = mp4_regex.find(&html)
-            .map(|m| m.as_str().replace("src: ", "").replace("\"", ""))
+        // Antes `src: "..."` (JS), ahora `<video src="...">`: se acepta `:` o `=` y ambas comillas.
+        // `.mp4` debe cerrar la ruta: `www.mp4upload.com/player.js` también contiene ".mp4".
+        let destination_url = mp4_regex.captures(&html)
+            .and_then(|c| c.get(1))
+            .map(|m| m.as_str().to_string())
             .ok_or_else(|| ExtractorError::extract("no mp4 URL found"))?;
 
         // 3. Headers mínimos para que el reproductor no de 403

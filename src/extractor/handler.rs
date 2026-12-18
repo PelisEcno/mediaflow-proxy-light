@@ -46,6 +46,7 @@ pub async fn extractor_video_handler(
         .or_else(|| query.get("url"))
         .cloned()
         .ok_or_else(|| AppError::BadRequest("Missing url/d param".into()))?;
+    let url = canonical_mirror(&host, &url);
 
     let redirect_stream = query
         .get("redirect_stream")
@@ -151,4 +152,21 @@ fn build_proxy_url(req: &HttpRequest, config: &Config, result: &ExtractorResult)
         proxy_path,
         params.join("&"),
     )
+}
+
+/// Mirrors muertos (sin DNS) → dominio principal, que redirige al mirror vigente.
+/// Las fuentes siguen enlazando dominios viejos como `dsvplay.com` o `luluvdo.com`.
+fn canonical_mirror(host: &str, url: &str) -> String {
+    let main = match host.to_ascii_lowercase().as_str() {
+        "doodstream" => "doodstream.com",
+        "lulustream" => "lulustream.com",
+        _ => return url.to_string(),
+    };
+    let Ok(mut parsed) = reqwest::Url::parse(url) else {
+        return url.to_string();
+    };
+    if parsed.host_str() == Some(main) || parsed.set_host(Some(main)).is_err() {
+        return url.to_string();
+    }
+    parsed.to_string()
 }

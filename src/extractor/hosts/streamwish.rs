@@ -17,6 +17,25 @@ fn m3u8_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r#"(https?://[^"'\s]+\.m3u8[^"'\s]*)"#).unwrap())
 }
 
+/// `var links={"hls4":"/stream/…","hls2":"https://…","hls3":"https://…"}` del JS desempacado.
+fn links_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#""hls\d*"\s*:\s*"([^"]+)""#).unwrap())
+}
+
+/// Todas las fuentes candidatas, en el orden del reproductor: primero las del objeto `links`
+/// (relativas resueltas contra la página) y después cualquier `.m3u8` suelto.
+fn candidates(js: &str, page_url: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for cap in links_re().captures_iter(js).chain(m3u8_re().captures_iter(js)) {
+        let u = resolve_url(page_url, &cap[1].replace("\\/", "/"));
+        if !out.contains(&u) {
+            out.push(u);
+        }
+    }
+    out
+}
+
 pub struct StreamWishExtractor(pub BaseExtractor);
 
 impl StreamWishExtractor {
@@ -57,21 +76,31 @@ impl Extractor for StreamWishExtractor {
         } else {
             (html, final_url)
         };
-        let _ = iframe_url;
 
-        // Try to extract m3u8 directly.
-        let final_url_str = if let Some(cap) = m3u8_re().captures(&html) {
-            cap[1].to_string()
-        } else if html.contains("eval(function(p,a,c,k,e,d)") {
-            let unpacked = unpack_packed_js(&html)
-                .ok_or_else(|| ExtractorError::extract("StreamWish: unpack failed"))?;
-            m3u8_re().captures(&unpacked).ok_or_else(|| {
-                ExtractorError::extract("StreamWish: m3u8 not found in unpacked JS")
-            })?[1]
-                .to_string()
+        // El JS trae varias fuentes (hls2/hls3 en CDNs que a veces están caídos, hls4 en el
+        // mismo host): se prueba cada una y se usa la primera que entrega un manifiesto.
+        let js = if html.contains("eval(function(p,a,c,k,e,d)") {
+            unpack_packed_js(&html)
+                .ok_or_else(|| ExtractorError::extract("StreamWish: unpack failed"))?
         } else {
-            return Err(ExtractorError::extract("StreamWish: m3u8 not found"));
+            html
         };
+        let list = candidates(&js, &iframe_url);
+        if list.is_empty() {
+            return Err(ExtractorError::extract("StreamWish: m3u8 not found"));
+        }
+        let mut final_url_str = None;
+        for c in &list {
+            match self.0.get_text(c, Some(h.clone())).await {
+                Ok((body, _)) if body.trim_start().starts_with("#EXTM3U") => {
+                    final_url_str = Some(c.clone());
+                    break;
+                }
+                _ => tracing::debug!("StreamWish: fuente caída {c}"),
+            }
+        }
+        // Si ninguna responde se devuelve la primera: el error real lo dará el manifiesto.
+        let final_url_str = final_url_str.unwrap_or_else(|| list[0].clone());
 
         let parsed_referer = url.split('/').take(3).collect::<Vec<_>>().join("/");
         let mut headers = self.0.base_headers.clone();
@@ -96,5 +125,23 @@ fn resolve_url(base: &str, relative: &str) -> String {
     } else {
         let dir = base.rsplitn(2, '/').last().unwrap_or(base);
         format!("{dir}/{relative}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn junta_todas_las_fuentes() {
+        let js = r#"var links={"hls4":"/stream/abc/master.m3u8","hls2":"https://cdn.x/hls2/master.m3u8?t=1","hls3":"https://cdn.y/hls3/master.txt"};jwplayer().setup({sources:[{file:links.hls4||links.hls2}]})"#;
+        assert_eq!(
+            candidates(js, "https://vibuxer.com/e/em51"),
+            vec![
+                "https://vibuxer.com/stream/abc/master.m3u8",
+                "https://cdn.x/hls2/master.m3u8?t=1",
+                "https://cdn.y/hls3/master.txt",
+            ]
+        );
     }
 }

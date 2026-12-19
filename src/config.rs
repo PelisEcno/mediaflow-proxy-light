@@ -581,11 +581,23 @@ impl ProxyRouter {
                     }
                 }
 
+                // CDNs servidos por IP (p. ej. VidHigh: https://45.x.x.x/…) usan certificados
+                // autofirmados: sin esto la petición falla y el reproductor da "invalid media".
+                let ip_https = parsed_url.scheme() == "https"
+                    && matches!(parsed_url.host(), Some(url::Host::Ipv4(_)) | Some(url::Host::Ipv6(_)));
+
                 if self.all_proxy {
                     return Some(ProxyRouteConfig {
                         proxy: true,
                         proxy_url: self.default_proxy.clone(),
-                        verify_ssl: true,
+                        verify_ssl: !ip_https,
+                    });
+                }
+                if ip_https {
+                    return Some(ProxyRouteConfig {
+                        proxy: false,
+                        proxy_url: None,
+                        verify_ssl: false,
                     });
                 }
             }

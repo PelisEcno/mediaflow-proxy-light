@@ -67,6 +67,34 @@ pub fn decrypt_payload(hex_ct: &str, host: &str) -> Result<String, ExtractorErro
     String::from_utf8(pt.to_vec()).map_err(|e| ExtractorError::extract(format!("VidHigh: {e}")))
 }
 
+fn is_ip_host(url: &str) -> bool {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.parse::<std::net::IpAddr>().is_ok()))
+        .unwrap_or(false)
+}
+
+/// Fuentes del JSON en orden de preferencia; las que apuntan a una IP, al final.
+pub fn stream_candidates(stream: &Value) -> Vec<String> {
+    let mut out: Vec<String> = ["hls", "tiktok_alt", "tiktok"]
+        .iter()
+        .filter_map(|k| stream.get(*k).and_then(Value::as_str))
+        .chain(
+            stream
+                .get("sources")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|s| s.get("file").and_then(Value::as_str)),
+        )
+        .filter(|s| s.starts_with("http"))
+        .map(str::to_string)
+        .collect();
+    out.dedup();
+    out.sort_by_key(|u| is_ip_host(u)); // estable: solo mueve las IP al final
+    out
+}
+
 fn net(e: reqwest::Error) -> ExtractorError {
     ExtractorError::Network(e.to_string())
 }
@@ -119,6 +147,10 @@ impl Extractor for VidHighExtractor {
             Some(t) if !t.is_empty() => t.to_string(),
             _ => {
                 let status = resp.status().as_u16();
+                // Un espejo que no redirige a vidhigh-play.com y responde 403 es un archivo borrado.
+                if status == 403 && !host.contains("vidhigh") {
+                    return Err(ExtractorError::extract("VidHigh: el archivo fue borrado del host"));
+                }
                 let body: Value = resp.json().await.unwrap_or(Value::Null);
                 body.get("tracking")
                     .and_then(Value::as_str)
@@ -132,20 +164,36 @@ impl Extractor for VidHighExtractor {
         let json: Value = serde_json::from_str(&decrypt_payload(&tracking, &host)?)
             .map_err(|e| ExtractorError::extract(format!("VidHigh: JSON inválido: {e}")))?;
         let stream = json.get("stream").unwrap_or(&Value::Null);
-        let hls = ["hls", "tiktok_alt", "tiktok"]
-            .iter()
-            .find_map(|k| stream.get(*k).and_then(Value::as_str).filter(|s| !s.is_empty()))
-            .map(str::to_string)
-            .or_else(|| {
-                stream
-                    .get("sources")
-                    .and_then(Value::as_array)
-                    .and_then(|a| a.first())
-                    .and_then(|s| s.get("file"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .ok_or_else(|| ExtractorError::extract("VidHigh: la respuesta no trae stream"))?;
+        let list = stream_candidates(stream);
+        if list.is_empty() {
+            return Err(ExtractorError::extract("VidHigh: la respuesta no trae stream"));
+        }
+
+        // A veces `hls` apunta a una IP (https://45.x.x.x/…): el certificado no coincide y ni el
+        // proxy ni el reproductor la abren. Se prueba cada fuente y se usa la primera que da un
+        // manifiesto.
+        let referer = format!("https://{host}/");
+        let mut hls = None;
+        for c in &list {
+            let ok = match client
+                .get(c)
+                .header("User-Agent", USER_AGENT)
+                .header("Referer", &referer)
+                .send()
+                .await
+            {
+                Ok(r) if r.status().is_success() => {
+                    r.text().await.map(|t| t.trim_start().starts_with("#EXTM3U")).unwrap_or(false)
+                }
+                _ => false,
+            };
+            if ok {
+                hls = Some(c.clone());
+                break;
+            }
+            tracing::debug!("VidHigh: fuente caída {c}");
+        }
+        let hls = hls.unwrap_or_else(|| list[0].clone());
 
         // El CDN devuelve una página HTML sin el Referer del reproductor.
         let mut headers = self.0.base_headers.clone();
@@ -171,6 +219,21 @@ mod tests {
         assert_eq!(
             encrypt_slug("VgTvgbj-JJI", "vidhigh-play.com"),
             "3dc64e10634112f840867612b715e6e0"
+        );
+    }
+
+    #[test]
+    fn fuentes_con_ip_al_final() {
+        let v: Value = serde_json::from_str(
+            r#"{"hls":"https://45.156.158.17/e/1/x/master.txt","tiktok_alt":"https://vidhigh-play.com/api/pl/1/y/master.txt"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            stream_candidates(&v),
+            vec![
+                "https://vidhigh-play.com/api/pl/1/y/master.txt",
+                "https://45.156.158.17/e/1/x/master.txt",
+            ]
         );
     }
 

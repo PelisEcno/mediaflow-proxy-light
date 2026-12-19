@@ -24,6 +24,7 @@ pub mod upnshare;
 pub mod uqload;
 pub mod vavoo;
 pub mod vidfast;
+pub mod vidhigh;
 pub mod vidmoly;
 pub mod vidoza;
 pub mod vixcloud;

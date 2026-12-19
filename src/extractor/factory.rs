@@ -21,7 +21,8 @@ use crate::extractor::{
         hexload::HexloadExtractor,
         savefiles::SavefilesExtractor,
         yourupload::YourUploadExtractor,
-        zilla::ZillaExtractor, 
+        zilla::ZillaExtractor,
+        vidhigh::VidHighExtractor,
 
     },
 };
@@ -95,6 +96,8 @@ pub fn get_extractor(
         "savefiles" => SavefilesExtractor,
         "zilla" => ZillaExtractor,
         "yourupload" => YourUploadExtractor,
+        // vidhigh-play.com y espejos (morencius.com/v/…, EarnVids).
+        "vidhigh" => VidHighExtractor,
     );
 
     let factory = registry

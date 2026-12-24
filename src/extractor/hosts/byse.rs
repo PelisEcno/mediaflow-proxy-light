@@ -17,6 +17,62 @@ use crate::extractor::base::{
     BaseExtractor, ExtraParams, Extractor, ExtractorError, ExtractorResult,
 };
 
+const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+    (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36";
+
+/// Huella de un Chrome 133 en Windows, como la arma `pow-*.js` (`client` + `environment`).
+/// Los hashes son fijos para que todas las peticiones parezcan el mismo dispositivo.
+fn browser_fingerprint() -> Value {
+    let full = "133.0.6943.142";
+    json!({
+        "user_agent": BROWSER_UA,
+        "architecture": "x86",
+        "bitness": "64",
+        "platform": "Windows",
+        "platform_version": "15.0.0",
+        "model": "",
+        "ua_full_version": full,
+        "brand_full_versions": [
+            { "brand": "Not(A:Brand", "version": "99.0.0.0" },
+            { "brand": "Google Chrome", "version": full },
+            { "brand": "Chromium", "version": full }
+        ],
+        "pixel_ratio": 1,
+        "screen_width": 1920,
+        "screen_height": 1080,
+        "color_depth": 24,
+        "languages": ["es-ES", "es", "en-US", "en"],
+        "timezone": "America/Mexico_City",
+        "hardware_concurrency": 8,
+        "device_memory": 8,
+        "touch_points": 0,
+        "webgl_vendor": "Google Inc. (NVIDIA)",
+        "webgl_renderer": "ANGLE (NVIDIA, NVIDIA GeForce GTX 1660 SUPER (0x000021C4) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+        "canvas_hash": "nmsgZeiiDoMk1IQ-ogTeW7bs9EytlzHdD0mCguBjMZs",
+        "audio_hash": "Uk6V2VSxpEucHBhADE764xm2l5QyDpTEJfRgdvIi-0k",
+        "webgl_params_hash": "4DWClfQL7Da_d3etliFDk7-KFoRZeShHVcxPKCMtbWc",
+        "fonts_hash": "usn1SnGQzY9E5tgFA9GR5qXpFZ70X9soD0GyOACybR0",
+        "codecs_hash": "D_VRNGsgDxp1XcLLcX-zhAC9mV0g0g_MKJBQHTXoOHM",
+        "media_devices": "ai1ao1vi0",
+        "pointer_type": "fine,hover",
+        "extra": {
+            "vendor": "Google Inc.",
+            "appVersion": BROWSER_UA.trim_start_matches("Mozilla/")
+        },
+        "environment": {
+            "wd": "false",
+            "gl": 0,
+            "pt": 0,
+            "pf": "Win32",
+            "ow": 1920,
+            "oh": 1040,
+            "av": true,
+            "sc": true,
+            "wk": { "ua": BROWSER_UA, "pf": "Win32" }
+        }
+    })
+}
+
 pub struct ByseExtractor(pub BaseExtractor);
 
 impl ByseExtractor {
@@ -150,25 +206,31 @@ impl Extractor for ByseExtractor {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| ExtractorError::extract("no video ID"))?;
 
-        let base_url = "https://n1mwq.org";
+        // La página llama a la API en su mismo host (byseraguci.com, bysekoze.com, filemoon.sx…).
+        let host = parsed.host_str().ok_or_else(|| ExtractorError::extract("no host"))?;
+        let base_url = format!("https://{host}");
+        let base_url = base_url.as_str();
         let referer = url;
-        let origin = "https://n1mwq.org";
-
-        // 👇 GENERAMOS UUIDs ALEATORIOS PARA CADA EXTRACCIÓN
-        let viewer_id = uuid::Uuid::new_v4().to_string();
-        let device_id = uuid::Uuid::new_v4().to_string();
+        let origin = base_url;
 
         let mut req_headers = HashMap::new();
         req_headers.insert("referer".into(), referer.into());
         req_headers.insert("origin".into(), origin.into());
-        req_headers.insert("user-agent".into(), "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36".into());
-        // 👇 COOKIES DINÁMICAS
-        req_headers.insert("cookie".into(), format!("byse_viewer_id={}; byse_device_id={}", viewer_id, device_id));
+        req_headers.insert("user-agent".into(), BROWSER_UA.into());
         req_headers.insert("x-embed-parent".into(), referer.into());
+        // El firewall de la plataforma devuelve 403 a todo lo que no traiga los headers de un
+        // `fetch` del navegador.
+        req_headers.insert("sec-fetch-site".into(), "same-origin".into());
+        req_headers.insert("sec-fetch-mode".into(), "cors".into());
+        req_headers.insert("sec-fetch-dest".into(), "empty".into());
+        req_headers.insert("accept".into(), "*/*".into());
 
-        // 1. CHALLENGE
+        // 1. CHALLENGE (ahora es POST; con GET responde 403)
         let challenge_url = format!("{}/api/videos/access/challenge", base_url);
-        let (challenge_text, _) = self.0.get_text(&challenge_url, Some(req_headers.clone())).await?;
+        let (challenge_text, _) = self
+            .0
+            .post_json_text(&challenge_url, json!({}), Some(req_headers.clone()))
+            .await?;
         let challenge_json: Value = serde_json::from_str(&challenge_text)
             .map_err(|e| ExtractorError::extract(format!("challenge parse: {e}")))?;
         let challenge_id = challenge_json["challenge_id"].as_str().ok_or_else(|| ExtractorError::extract("no challenge_id"))?;
@@ -184,24 +246,38 @@ impl Extractor for ByseExtractor {
         let signature: Signature = signing_key.sign(nonce.as_bytes());
         let sig_b64 = URL_SAFE_NO_PAD.encode(signature.to_bytes());
 
+        // Sin `client`/`storage`/`attributes` (la huella del navegador) responde
+        // 403 "automated access blocked". Un dispositivo nuevo manda ids vacíos: los asigna el
+        // servidor y se usan en el resto de pasos.
         let attest_url = format!("{}/api/videos/access/attest", base_url);
         let attest_body = json!({
-            "viewer_id": &viewer_id,
-            "device_id": &device_id,
+            "viewer_id": "",
+            "device_id": "",
             "challenge_id": challenge_id,
             "nonce": nonce,
             "signature": sig_b64,
-            "public_key": { "crv": "P-256", "ext": true, "key_ops": ["verify"], "kty": "EC", "x": x, "y": y }
+            "public_key": { "kty": "EC", "crv": "P-256", "x": x, "y": y, "ext": true, "key_ops": ["verify"] },
+            "client": browser_fingerprint(),
+            "storage": {},
+            "attributes": { "entropy": "high" }
         });
         let (attest_text, _) = self.0.post_json_text(&attest_url, attest_body, Some(req_headers.clone())).await?;
         let attest_json: Value = serde_json::from_str(&attest_text)
             .map_err(|e| ExtractorError::extract(format!("attest parse: {e}")))?;
         let token = attest_json["token"].as_str().ok_or_else(|| ExtractorError::extract("no token"))?;
+        let viewer_id = attest_json["viewer_id"].as_str().unwrap_or_default().to_string();
+        let device_id = attest_json["device_id"].as_str().unwrap_or_default().to_string();
+        let confidence = attest_json["confidence"].as_f64().unwrap_or(0.9);
+        // El navegador guarda los ids en cookies: los siguientes pasos los esperan.
+        req_headers.insert(
+            "cookie".into(),
+            format!("byse_viewer_id={viewer_id}; byse_device_id={device_id}"),
+        );
 
         // 3. CAPTCHA
         let captcha_url = format!("{}/api/videos/{}/embed/captcha", base_url, video_id);
         let captcha_body = json!({
-            "fingerprint": { "token": token, "viewer_id": &viewer_id, "device_id": &device_id, "confidence": 0.93 }
+            "fingerprint": { "token": token, "viewer_id": &viewer_id, "device_id": &device_id, "confidence": confidence }
         });
         let (captcha_text, _) = self.0.post_json_text(&captcha_url, captcha_body, Some(req_headers.clone())).await?;
         let captcha_json: Value = serde_json::from_str(&captcha_text)
@@ -217,7 +293,7 @@ impl Extractor for ByseExtractor {
         let verify_url = format!("{}/api/videos/{}/embed/captcha/verify", base_url, video_id);
         let verify_body = json!({
             "pow_token": pow_token, "solution": solution,
-            "fingerprint": { "token": token, "viewer_id": &viewer_id, "device_id": &device_id, "confidence": 0.93 }
+            "fingerprint": { "token": token, "viewer_id": &viewer_id, "device_id": &device_id, "confidence": confidence }
         });
         let (verify_text, _) = self.0.post_json_text(&verify_url, verify_body, Some(req_headers.clone())).await?;
         let verify_json: Value = serde_json::from_str(&verify_text)
@@ -227,7 +303,7 @@ impl Extractor for ByseExtractor {
         // 6. PLAYBACK
         let playback_url = format!("{}/api/videos/{}/embed/playback", base_url, video_id);
         let playback_body = json!({
-            "fingerprint": { "token": token, "viewer_id": &viewer_id, "device_id": &device_id, "confidence": 0.93 }
+            "fingerprint": { "token": token, "viewer_id": &viewer_id, "device_id": &device_id, "confidence": confidence }
         });
         let mut playback_headers = req_headers.clone();
         playback_headers.insert("x-captcha-token".into(), captcha_token.into());
